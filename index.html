@@ -148,6 +148,8 @@ input:focus{outline:none;border-color:#185FA5;box-shadow:0 0 0 3px rgba(24,95,16
 .sub-select{width:100%;padding:8px;border-radius:8px;border:0.5px solid rgba(0,0,0,0.15);font-size:13px;font-family:inherit;background:#f5f5f0;color:#1a1a18}
 .confirm-sub-btn{width:100%;padding:10px;border-radius:8px;border:none;background:#0F6E56;color:#E1F5EE;font-size:14px;cursor:pointer;font-family:inherit}
 .confirm-sub-btn:active{transform:scale(0.97)}
+.sub-info{font-size:12px;color:#444441;background:#F1EFE8;border-radius:8px;padding:6px 10px;margin-bottom:10px;line-height:1.45}
+.sub-info.full{background:#FCEBEB;color:#A32D2D}
 .chg-log{font-size:11px;color:#888;margin-top:8px;font-style:italic;line-height:1.5}
 .set-tabs{display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap}
 .set-tab{padding:6px 12px;border-radius:8px;border:0.5px solid rgba(0,0,0,0.12);background:#f0eeea;font-size:13px;cursor:pointer;color:#888;font-family:inherit}
@@ -323,7 +325,7 @@ body.rotated .modal-sheet,body.rotated .pay-modal,body.rotated .error-box{max-he
   <div class="splash-tagline">My Team Simple Stats</div>
   <button class="btn-new-match" onclick="goSetup()">🏐 Nouveau Match</button>
   <button class="btn-mes-matchs" onclick="showMesMatchs()">📋 Mes Matchs</button>
-  <div class="splash-version">v1.7</div>
+  <div class="splash-version">v1.8</div>
 </div>
 
 <!-- ÉCRAN MES MATCHS -->
@@ -384,8 +386,9 @@ body.rotated .modal-sheet,body.rotated .pay-modal,body.rotated .error-box{max-he
       <button class="change-btn" onclick="toggleChangePanel()">🔄 Changement</button>
       <div id="change-panel" style="display:none" class="change-panel">
         <div style="font-size:14px;font-weight:500;margin-bottom:10px;color:#1a1a18">↔️ Substitution</div>
+        <div class="sub-info" id="sub-info"></div>
         <div class="sub-grid">
-          <div><div style="font-size:11px;color:#888;margin-bottom:4px">Sort du terrain</div><select class="sub-select" id="sub-out"></select></div>
+          <div><div style="font-size:11px;color:#888;margin-bottom:4px">Sort du terrain</div><select class="sub-select" id="sub-out" onchange="renderSubInSelect()"></select></div>
           <div style="font-size:18px;color:#888;text-align:center">→</div>
           <div><div style="font-size:11px;color:#888;margin-bottom:4px">Entre sur le terrain</div><select class="sub-select" id="sub-in"></select></div>
         </div>
@@ -747,7 +750,10 @@ function selectAndValidate(g){
     player:'#'+S.players[S.sel.player].num+' '+S.players[S.sel.player].name,
     pi:S.sel.player,cat:S.sel.action,grade:g,ai
   });
-  S.sel.action=null;CATS.forEach(k=>document.getElementById('ab-'+k).classList.remove('selected'));
+  // v1.8 : on désélectionne le joueur après chaque action, il faut le resélectionner
+  // (ce qui relance le défilement automatique vers le type d'action)
+  S.sel.player=null;S.sel.action=null;CATS.forEach(k=>document.getElementById('ab-'+k).classList.remove('selected'));
+  renderPlayerGrid();renderLiberoZone();updateActionButtons();
   renderLastActions();updateStepNums();showFlash('✓ Action enregistrée');
   saveCurrentMatch();
   setTimeout(()=>smoothScrollTo('last-actions-block'),150);
@@ -761,22 +767,86 @@ function updateStepNums(){
 
 /* ---- CHANGEMENTS ---- */
 function toggleChangePanel(){changePanelOpen=!changePanelOpen;document.getElementById('change-panel').style.display=changePanelOpen?'block':'none';if(changePanelOpen)renderChangePanelSelects();}
+/* Règles officielles FFVB / FIVB (règle 15) :
+   - 6 remplacements maximum par équipe et par set ;
+   - un joueur de départ peut sortir puis revenir une seule fois par set,
+     et uniquement à sa position, à la place du joueur qui l'a remplacé ;
+   - un remplaçant n'entre qu'une fois par set, à la place d'un joueur de départ,
+     et ne peut être remplacé que par ce même joueur de départ ;
+   - les remplacements du libéro sont libres et ne comptent pas (gérés à part).
+   Tant qu'aucune action n'est saisie dans le set, un changement est considéré
+   comme une modification de la composition de départ (non décompté). */
+const MAX_SUBS=6;
+function getSubState(){
+  const set=S.sets[S.cur];
+  if(!set.subs){
+    set.subs={count:0,starters:S.players.map((p,i)=>({p,i})).filter(x=>x.p.onCourt&&x.p.role!=='libero').map(x=>x.i),pairs:[]};
+  }
+  return set.subs;
+}
+function setHasStarted(){const set=S.sets[S.cur];return !!(set.actionLog&&set.actionLog.length)||getSubState().count>0;}
+function pLabel(i){const p=S.players[i];return '#'+escHtml(p.num)+' '+escHtml(p.name);}
+// Liste des joueurs pouvant entrer à la place du joueur oi (+ raison si aucun)
+function subCandidates(oi){
+  const st=getSubState(),set=S.sets[S.cur];
+  if(set.us!==null)return{list:[],why:'Set terminé : revenez au set en cours pour faire un changement.'};
+  const bench=S.players.map((p,i)=>({p,i})).filter(x=>!x.p.onCourt&&x.p.role!=='libero');
+  if(!setHasStarted())return{list:bench.map(x=>x.i),why:'Aucun joueur sur le banc.'};
+  if(st.count>=MAX_SUBS)return{list:[],why:'Les 6 changements de ce set ont été utilisés.'};
+  const asSub=st.pairs.find(x=>x.sub===oi&&!x.back);
+  if(asSub){
+    return{list:[asSub.starter],why:''};
+  }
+  const asStarter=st.pairs.find(x=>x.starter===oi);
+  if(asStarter&&asStarter.back)return{list:[],why:'Ce joueur est déjà sorti et revenu dans ce set : il ne peut plus être remplacé.'};
+  // Joueur de départ pas encore remplacé : remplaçants qui ne sont pas encore entrés dans ce set
+  const used=new Set(st.pairs.map(x=>x.sub));
+  const list=bench.filter(x=>!st.starters.includes(x.i)&&!used.has(x.i)).map(x=>x.i);
+  return{list,why:'Aucun remplaçant disponible (chaque remplaçant n\'entre qu\'une fois par set).'};
+}
 function renderChangePanelSelects(){
-  const oc=S.players.map((p,i)=>({...p,i})).filter(p=>p.onCourt&&p.role!=='libero');
-  const bench=S.players.map((p,i)=>({...p,i})).filter(p=>!p.onCourt&&p.role==='remplacant');
-  document.getElementById('sub-out').innerHTML=oc.map(p=>'<option value="'+p.i+'">#'+p.num+' '+p.name+'</option>').join('');
-  document.getElementById('sub-in').innerHTML=bench.length?bench.map(p=>'<option value="'+p.i+'">#'+p.num+' '+p.name+'</option>').join(''):'<option value="">Aucun remplaçant disponible</option>';
+  const outSel=document.getElementById('sub-out'),prev=outSel.value;
+  const oc=S.players.map((p,i)=>({p,i})).filter(x=>x.p.onCourt&&x.p.role!=='libero');
+  const st=getSubState(),started=setHasStarted();
+  outSel.innerHTML=oc.map(x=>{
+    const pair=started&&st.pairs.find(y=>y.sub===x.i&&!y.back);
+    return '<option value="'+x.i+'">'+pLabel(x.i)+(pair?' (remplace '+pLabel(pair.starter)+')':'')+'</option>';
+  }).join('');
+  if(prev!==''&&oc.some(x=>String(x.i)===prev))outSel.value=prev;
+  const info=document.getElementById('sub-info');
+  if(!started){info.className='sub-info';info.innerHTML='Set '+(S.cur+1)+' pas encore commencé : les changements modifient la composition de départ et ne sont pas décomptés.';}
+  else{info.className='sub-info'+(st.count>=MAX_SUBS?' full':'');info.innerHTML='Set '+(S.cur+1)+' : <strong>'+st.count+' / '+MAX_SUBS+'</strong> changements utilisés. Un joueur remplacé ne peut revenir qu\'à sa place, pour le joueur qui l\'a remplacé.';}
+  renderSubInSelect();
+}
+function renderSubInSelect(){
+  const v=document.getElementById('sub-out').value,inSel=document.getElementById('sub-in');
+  if(v===''){inSel.innerHTML='<option value="">—</option>';return;}
+  const c=subCandidates(parseInt(v));
+  inSel.innerHTML=c.list.length?c.list.map(i=>'<option value="'+i+'">'+pLabel(i)+'</option>').join(''):'<option value="">'+escHtml(c.why)+'</option>';
 }
 function confirmSubstitution(){
   const oi=parseInt(document.getElementById('sub-out').value),iv=document.getElementById('sub-in').value;
   if(!iv||isNaN(oi))return;
-  const ii=parseInt(iv),pO=S.players[oi],pI=S.players[ii];
+  const ii=parseInt(iv);
+  if(!subCandidates(oi).list.includes(ii))return;
+  const pO=S.players[oi],pI=S.players[ii],st=getSubState();
+  let tag='';
+  if(!setHasStarted()){
+    // Modification de la composition de départ
+    st.starters=st.starters.filter(x=>x!==oi);st.starters.push(ii);tag=' (composition)';
+  }else{
+    const back=st.pairs.find(x=>x.sub===oi&&!x.back);
+    if(back){back.back=true;tag=' (retour)';}
+    else st.pairs.push({starter:oi,sub:ii,back:false});
+    st.count++;
+  }
   pO.onCourt=false;pI.onCourt=true;
-  S.changeLog.push('Set '+(S.cur+1)+' : #'+pO.num+' '+pO.name+' → #'+pI.num+' '+pI.name);
+  S.changeLog.push('Set '+(S.cur+1)+' : #'+pO.num+' '+pO.name+' → #'+pI.num+' '+pI.name+tag+(tag===' (composition)'?'':' — '+st.count+'/'+MAX_SUBS));
   if(S.sel.player===oi)S.sel.player=null;
   renderChangePanelSelects();renderPlayerGrid();updateStepNums();updateActionButtons();
   document.getElementById('chg-log').textContent=S.changeLog.slice(-2).join('\n');
   showFlash('Changement : '+pO.name+' → '+pI.name);
+  saveCurrentMatch();
 }
 
 /* ---- SCORE MODAL ---- */
